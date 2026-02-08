@@ -1,81 +1,86 @@
 #include <jni.h>
-#include <string>
-#include <android/log.h>
 #include <android/native_window_jni.h>
-#include <android/native_window.h>
-#include <cstring>
+#include "Renderer.h"
+#include <android/log.h>
 
+// Global Renderer Instance
+// In a production app, you might wrap this in a Context class to handle multiple instances.
+Renderer* gRenderer = nullptr;
 
-ANativeWindow* nativeWindow = nullptr;
+extern "C" JNIEXPORT void JNICALL
+Java_com_himanshu_arengine_EngineLib_nativeInit(JNIEnv* env, jobject, jobject surface) {
+    if (gRenderer) {
+        delete gRenderer;
+    }
+    gRenderer = new Renderer();
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_himanshu_arengine_EngineLib_checkArEngine  ( JNIEnv* env,jobject  ){
-    return env->NewStringUTF("Hello from AR Engine");
+    // Convert the generic Surface to an ANativeWindow
+    ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
+
+    // Initialize EGL and Shaders
+    gRenderer->init(window);
 }
 
-static int count = 0;
+extern "C" JNIEXPORT jint JNICALL
+Java_com_himanshu_arengine_EngineLib_nativeGetTextureId(JNIEnv*, jobject) {
+    if (gRenderer) {
+        // Ask the renderer to generate a Texture ID for us
+        return gRenderer->createExternalTexture();
+    }
+    return 0;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_himanshu_arengine_EngineLib_nativeResize(JNIEnv*, jobject, jint width, jint height) {
+    if (gRenderer) {
+        gRenderer->resize(width, height);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_himanshu_arengine_EngineLib_nativeDraw(JNIEnv* env, jobject, jfloatArray transformMatrix) {
+    if (gRenderer) {
+        // Get the float array from Kotlin
+        jfloat* matrix = env->GetFloatArrayElements(transformMatrix, nullptr);
+
+        // Draw the frame!
+        gRenderer->draw(matrix);
+
+        // Release the array memory
+        env->ReleaseFloatArrayElements(transformMatrix, matrix, JNI_ABORT);
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_himanshu_arengine_EngineLib_processFrame(
         JNIEnv* env,
         jobject thiz,
-        jobject pixelBuffer,
+        jobject pixelBuffer, // Now strictly the Y-Plane (Grayscale)
         jint width,
         jint height,
-        jint stride) {
+        jint stride,
+        jint rotation) {
 
-    if (!nativeWindow) return;
-
-    // 1. Get Input Pixels (Read-only usually, but we can modify in place)
     uint8_t *srcPixels = (uint8_t *) env->GetDirectBufferAddress(pixelBuffer);
+    if (!srcPixels) return;
 
-    // --- FILTER LOGIC (Modify srcPixels directly) ---
-    // Example: Remove Blue Channel (make it yellow-ish)
-    // Note: This loop is slow; normally you'd use OpenMP or NEON intrinsics here.
-    // RGBA = 4 bytes. We skip 4 bytes at a time.
-    for (int i = 0; i < height * stride; i += 4) {
-        srcPixels[i + 2] = 0; // Set Blue (index 2) to 0
-    }
-    // ------------------------------------------------
+    // --- FACE DETECTION LOGIC ---
+    // Note: Most detection algos (Viola-Jones, LBP) work BETTER on Grayscale!
+    // We just saved CPU time by not converting to RGB.
 
-    // 2. Prepare Output Buffer (The Screen)
-    ANativeWindow_Buffer windowBuffer;
+    int centerX = width / 2;
+    int centerY = height / 2;
 
-    // Lock the window so we can write to it
-    // IMPORTANT: Assuming SurfaceView is same size as Camera Frame for simplicity
-    if (ANativeWindow_lock(nativeWindow, &windowBuffer, nullptr) >= 0) {
+    // For Grayscale (Y-Plane), 1 pixel = 1 byte.
+    int centerIdx = (centerY * stride) + centerX;
 
-        // 3. Copy Pixels: Input Buffer -> Screen Buffer
-        // We have to copy row by row because the 'stride' (padding) might differ
+    uint8_t grayValue = srcPixels[centerIdx];
 
-        uint8_t *dstPixels = (uint8_t *) windowBuffer.bits;
-        int dstStride = windowBuffer.stride * 4; // stride is in pixels, convert to bytes
-
-        for (int h = 0; h < height; ++h) {
-            // Copy one row
-            memcpy(
-                    dstPixels + (h * dstStride), // Destination row
-                    srcPixels + (h * stride),    // Source row
-                    width * 4                    // Width in bytes (RGBA)
-            );
-        }
-
-        // 4. Unlock and Post (Displays the frame)
-        ANativeWindow_unlockAndPost(nativeWindow);
+    // Log the brightness of the center pixel
+    static int frameCount = 0;
+    if (frameCount++ % 60 == 0) { // Log every ~2 seconds
+        __android_log_print(ANDROID_LOG_DEBUG, "AR_ANALYSIS",
+                            "Analyzing YUV Frame: %dx%d (Rot: %d) | Center Brightness: %d",
+                            width, height, rotation, grayValue);
     }
 }
-    extern "C" JNIEXPORT void JNICALL
-    Java_com_himanshu_arengine_EngineLib_setSurface(
-        JNIEnv *env,
-        jobject thiz,
-        jobject surface) {
-
-        // Release previous window if it exists
-        if (nativeWindow) {
-            ANativeWindow_release(nativeWindow);
-            ANativeWindow_setBuffersGeometry(nativeWindow, 1640, 480, WINDOW_FORMAT_RGBA_8888);
-        }
-
-        // Convert Java Surface -> C++ ANativeWindow
-        nativeWindow = ANativeWindow_fromSurface(env, surface);
-
-    }
